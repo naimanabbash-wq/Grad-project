@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:speech_to_text/speech_recognition_error.dart';
-import 'package:speech_to_text/speech_recognition_result.dart';
-import 'package:speech_to_text/speech_to_text.dart';
+import 'package:flutter/material.dart';
+import 'package:manual_speech_to_text/manual_speech_to_text.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 abstract class MemorizationSpeechService {
   Future<bool> initialize();
@@ -15,22 +15,30 @@ abstract class MemorizationSpeechService {
   Future<void> dispose();
 }
 
-class SpeechToTextMemorizationSpeechService
-    implements MemorizationSpeechService {
-  SpeechToTextMemorizationSpeechService({SpeechToText? speechToText})
-    : _speechToText = speechToText ?? SpeechToText();
+class ManualSttMemorizationSpeechService implements MemorizationSpeechService {
+  ManualSttMemorizationSpeechService(
+    BuildContext context, {
+    ManualSttController? controller,
+  }) : _controller = controller ?? ManualSttController(context) {
+    _configureController();
+    _controller.listen(
+      onListeningStateChanged: _handleStateChange,
+      onListeningTextChanged: _handleTextChanged,
+    );
+  }
 
-  final SpeechToText _speechToText;
+  static const Duration _transcriptDebounce = Duration(milliseconds: 800);
+  static const Duration _disabledAutoPause = Duration(hours: 1);
+
+  final ManualSttController _controller;
   final StreamController<String> _transcriptController =
       StreamController<String>.broadcast();
   final StreamController<bool> _availabilityController =
       StreamController<bool>.broadcast();
 
-  bool _initialized = false;
-  bool _isAvailable = false;
-  bool _isListeningSessionStarting = false;
   bool _shouldKeepListening = false;
-  String? _arabicLocaleId;
+  String _lastEmittedText = '';
+  Timer? _transcriptDebounceTimer;
 
   @override
   Stream<String> get transcriptStream => _transcriptController.stream;
@@ -39,7 +47,10 @@ class SpeechToTextMemorizationSpeechService
   Stream<bool> get availabilityStream => _availabilityController.stream;
 
   @override
-  Future<bool> hasPermission() => _speechToText.hasPermission;
+  Future<bool> hasPermission() async {
+    final status = await Permission.microphone.status;
+    return status.isGranted || status.isLimited;
+  }
 
   @override
   Future<bool> initialize() async {
@@ -48,26 +59,8 @@ class SpeechToTextMemorizationSpeechService
       return false;
     }
 
-    if (!_initialized) {
-      final ready = await _speechToText.initialize(
-        onStatus: _handleStatus,
-        onError: _handleError,
-        options: [
-          SpeechToText.androidNoBluetooth,
-          SpeechToText.androidIntentLookup,
-        ],
-      );
-      if (!ready) {
-        _initialized = false;
-        _setAvailability(false);
-        return false;
-      }
-      _initialized = true;
-    }
-
-    _arabicLocaleId ??= await _resolveArabicLocaleId();
-    final hasPermission = await _speechToText.hasPermission;
-    final isReady = _speechToText.isAvailable && hasPermission;
+    final granted = await hasPermission();
+    final isReady = granted;
     _setAvailability(isReady);
     return isReady;
   }
@@ -77,79 +70,75 @@ class SpeechToTextMemorizationSpeechService
     _shouldKeepListening = true;
     final ready = await initialize();
     if (!ready) return;
-    await _beginListeningSession();
+    _lastEmittedText = '';
+    _controller.startStt();
   }
 
   @override
   Future<void> stopListening() async {
     _shouldKeepListening = false;
-    if (_speechToText.isListening) {
-      await _speechToText.stop();
-    }
+    _transcriptDebounceTimer?.cancel();
+    _transcriptDebounceTimer = null;
+    _lastEmittedText = '';
+    _controller.stopStt();
   }
 
   @override
   Future<void> dispose() async {
     await stopListening();
+    _controller.dispose();
     await _transcriptController.close();
     await _availabilityController.close();
   }
 
-  Future<void> _beginListeningSession() async {
-    if (!_shouldKeepListening || _isListeningSessionStarting) return;
-    if (_speechToText.isListening) return;
+  void _configureController() {
+    _controller.clearTextOnStart = true;
+    _controller.localId = _resolveArabicLocaleId();
+    _controller.pauseIfMuteFor = _disabledAutoPause;
+  }
 
-    _isListeningSessionStarting = true;
-    try {
-      await _speechToText.listen(
-        onResult: _handleResult,
-        listenOptions: SpeechListenOptions(
-          onDevice: false,
-          partialResults: true,
-          cancelOnError: false,
-          listenMode: ListenMode.dictation,
-          localeId: _arabicLocaleId,
-        ),
-      );
-    } catch (_) {
-      _setAvailability(false);
-    } finally {
-      _isListeningSessionStarting = false;
+  String _resolveArabicLocaleId() {
+    return 'ar-SA';
+  }
+
+  void _handleTextChanged(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+
+    _transcriptDebounceTimer?.cancel();
+    _transcriptDebounceTimer = Timer(_transcriptDebounce, () {
+      _emitTranscriptDelta(trimmed);
+    });
+  }
+
+  void _emitTranscriptDelta(String currentText) {
+    if (currentText.isEmpty || currentText == _lastEmittedText) return;
+
+    if (_lastEmittedText.isNotEmpty && currentText.startsWith(_lastEmittedText)) {
+      final delta = currentText.substring(_lastEmittedText.length).trim();
+      if (delta.isEmpty) return;
+      _lastEmittedText = currentText;
+      _transcriptController.add(delta);
+      return;
     }
+
+    _lastEmittedText = currentText;
+    _transcriptController.add(currentText);
   }
 
-  Future<String?> _resolveArabicLocaleId() async {
-    final locales = await _speechToText.locales();
-    for (final locale in locales) {
-      if (locale.localeId.toLowerCase().startsWith('ar')) {
-        return locale.localeId;
-      }
-    }
-    return null;
-  }
-
-  void _handleResult(SpeechRecognitionResult result) {
-    if (!result.finalResult) return;
-    final words = result.recognizedWords.trim();
-    if (words.isEmpty) return;
-    _transcriptController.add(words);
-  }
-
-  void _handleError(SpeechRecognitionError error) {
-    final isRecoverable = !error.permanent;
-    _setAvailability(isRecoverable && _isAvailable);
-  }
-
-  void _handleStatus(String status) {
-    if (!_shouldKeepListening || !_isAvailable) return;
-    if (status == SpeechToText.notListeningStatus ||
-        status == SpeechToText.doneStatus) {
-      unawaited(_beginListeningSession());
+  void _handleStateChange(ManualSttState state) {
+    switch (state) {
+      case ManualSttState.listening:
+        _setAvailability(true);
+      case ManualSttState.paused:
+      case ManualSttState.stopped:
+        if (_shouldKeepListening) {
+          _setAvailability(false);
+        }
     }
   }
 
   void _setAvailability(bool value) {
-    _isAvailable = value;
     if (!_availabilityController.isClosed) {
       _availabilityController.add(value);
     }

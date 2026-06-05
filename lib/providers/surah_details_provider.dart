@@ -29,7 +29,8 @@ class SurahDetailsProvider extends ChangeNotifier {
     MemorizationSpeechService? memorizationSpeechService,
     Future<void> Function(VerseModel verse)? memorizationPlaybackOverride,
   }) : _memorizationSpeechService =
-           memorizationSpeechService ?? SpeechToTextMemorizationSpeechService(),
+           memorizationSpeechService ??
+           ManualSttMemorizationSpeechService(_context),
        _memorizationPlaybackOverride = memorizationPlaybackOverride {
     quranProvider.changeQuranType(quranType.index);
     getDisplayedSurahs();
