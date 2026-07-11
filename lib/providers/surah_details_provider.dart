@@ -546,6 +546,9 @@ class SurahDetailsProvider extends ChangeNotifier {
     _cancelSilenceTimer();
     _cancelRetryTimer();
     await _memorizationSpeechService.stopListening();
+    if (_memorizationPlaybackOverride == null) {
+      _context.read<PlayerProvider>().stop();
+    }
     if (resetToIdle) {
       sessionStatus = EMemorizationSessionStatus.idle;
       expectedVerseKey = null;
@@ -589,43 +592,13 @@ class SurahDetailsProvider extends ChangeNotifier {
   Future<void> _handleSilenceTimeout() async {
     if (!isMemorizationActive || _isPlaybackRunning) return;
 
-    final verses = _versesOfPageSequence(currentPageSequenceIndex);
-    if (verses.isEmpty) {
+    final currentVerse = _currentExpectedVerse;
+    if (currentVerse == null) {
       await _completeMemorizationSession();
       return;
     }
 
-    final currentVerse = verses[expectedVerseIndex];
-    final versesToPlay = <VerseModel>[currentVerse];
-
-    if (expectedVerseIndex < verses.length - 1) {
-      expectedVerseIndex++;
-      final nextVerse = verses[expectedVerseIndex];
-      expectedVerseKey = nextVerse.verseKey;
-      versesToPlay.add(nextVerse);
-      notifyListeners();
-    } else {
-      final nextPageIndex = currentPageSequenceIndex + 1;
-      if (nextPageIndex >= mushafPageList.length) {
-        await _playVersesAndResume(versesToPlay, resumeListening: false);
-        if (isMemorizationActive) {
-          await _completeMemorizationSession();
-        }
-        return;
-      }
-      _moveToPageSequence(
-        nextPageIndex,
-        resetVerseIndex: true,
-        requestScroll: true,
-      );
-      final nextVerse = _currentExpectedVerse;
-      if (nextVerse != null) {
-        versesToPlay.add(nextVerse);
-      }
-      notifyListeners();
-    }
-
-    await _playVersesAndResume(versesToPlay);
+    await _playVerseAndResume(currentVerse, isCorrection: true);
   }
 
   void _advanceExpectedVerse() {
@@ -681,7 +654,7 @@ class SurahDetailsProvider extends ChangeNotifier {
         if (playbackOverride != null) {
           await playbackOverride(verse);
         } else {
-          await playerProvider!.playSingleVerseAndWait(verse);
+          await playerProvider!.playMemorizationVerseAndWait(verse);
         }
       }
     } finally {
@@ -829,4 +802,5 @@ class SurahDetailsProvider extends ChangeNotifier {
     unawaited(_memorizationSpeechService.dispose());
     super.dispose();
   }
+
 }

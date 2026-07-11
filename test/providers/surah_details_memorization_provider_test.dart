@@ -169,7 +169,7 @@ void main() {
       provider.dispose();
     });
 
-    testWidgets('10s silence triggers next-ayah playback and pointer advance', (
+    testWidgets('10s silence replays current ayah and keeps pointer', (
       WidgetTester tester,
     ) async {
       final speech = _FakeMemorizationSpeechService();
@@ -198,14 +198,14 @@ void main() {
       await provider.handleMemorizationSilenceForTest();
       await tester.pump();
 
-      expect(provider.expectedVerseKey, '1:2');
-      expect(played, ['1:1', '1:2']);
+      expect(provider.expectedVerseKey, '1:1');
+      expect(played, ['1:1']);
 
       provider.dispose();
     });
 
     testWidgets(
-      '10s silence at last verse of page plays current and first verse of next page',
+      '10s silence at last verse of page replays current and keeps same page',
       (WidgetTester tester) async {
         final speech = _FakeMemorizationSpeechService();
         final played = <String>[];
@@ -233,16 +233,16 @@ void main() {
         await provider.handleMemorizationSilenceForTest();
         await tester.pump();
 
-        expect(provider.currentPageSequenceIndex, 1);
-        expect(provider.expectedVerseKey, '2:1');
-        expect(played, ['1:1', '2:1']);
+        expect(provider.currentPageSequenceIndex, 0);
+        expect(provider.expectedVerseKey, '1:1');
+        expect(played, ['1:1']);
 
         provider.dispose();
       },
     );
 
     testWidgets(
-      '10s silence at very last verse plays current verse then completes session',
+      '10s silence at very last verse replays current verse and continues session',
       (WidgetTester tester) async {
         final speech = _FakeMemorizationSpeechService();
         final played = <String>[];
@@ -264,8 +264,8 @@ void main() {
         await provider.handleMemorizationSilenceForTest();
         await tester.pump();
 
-        expect(provider.isMemorizationActive, isFalse);
-        expect(provider.sessionStatus, EMemorizationSessionStatus.completed);
+        expect(provider.isMemorizationActive, isTrue);
+        expect(provider.sessionStatus, EMemorizationSessionStatus.listening);
         expect(played, ['1:1']);
 
         provider.dispose();
